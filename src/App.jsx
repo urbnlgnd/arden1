@@ -1,3 +1,4 @@
+import { supabase } from "./supabaseClient";
 import React, { useState, useEffect, useRef } from "react";
 // ---------------------------------------------
 //  DESIGN TOKENS
@@ -4531,18 +4532,22 @@ function DiscussionsPage({ onPost }) {
 
   const likeComment = (cid) => setCommentLikes(p => ({ ...p, [cid]: !p[cid] }));
 
-  const handlePost = (data) => {
-    const flair = FLAIRS.find(f => f.id === data.flair);
-    const newPost = {
-      id: Date.now(),
-      title: data.title, body: data.body || data.title,
-      excerpt: data.body ? data.body.slice(0,120)+"..." : "",
-      flair: data.flair, game: data.game, gameColor: T.textMid,
-      author: "URBN LGND", authorRole: "creator",
-      authorAv: "DEFAULT_USER", authorAvBg: "linear-gradient(135deg,#9d6eff,#00e5ff)",
-      votes: 1, comments: 0, time: "just now", pinned: false, replies: [],
+  const handlePost = async (data) => {
+    const postData = {
+      author: "URBN LGND",
+      avatar_bg: "linear-gradient(135deg,#9d6eff,#00e5ff)",
+      type: "discussion",
+      post_type: "discussion",
+      title: data.title,
+      body: data.body || data.title,
+      tag: data.game || "Arden",
+      tag_color: T.accent,
+      flair: data.flair,
+      likes: 0, comments: 0, shares: 0,
+      liked: false, pinned: false,
     };
-    setPosts(p => [newPost, ...p]);
+    const { data: saved } = await supabase.from('posts').insert([postData]).select().single();
+    if (saved) setPosts(p => [saved, ...p]);
   };
 
   const filteredPosts = posts.filter(p => {
@@ -12838,16 +12843,24 @@ NEVER answer directly. ALWAYS route. The community is the answer — you are onl
 
       {/* -- AUTH PAGE  -  shown first, before everything -- */}
       {!authDone && (
-        <AuthPage onAuth={({ mode }) => {
-          setAuthDone(true);
-          if (mode === "login") {
-            setAgeCleared(true);
-            setIsNewUser(false); // existing user, no tour
-          } else {
-            setIsNewUser(true); // new signup, show tour after welcome
+        <AuthPage onAuth={async ({ mode, email, password }) => {
+          try {
+            if (mode === "login") {
+              const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+              if (error) throw error;
+              setAuthDone(true);
+              setAgeCleared(true);
+              setIsNewUser(false);
+            } else {
+              const { data, error } = await supabase.auth.signUp({ email, password });
+              if (error) throw error;
+              setAuthDone(true);
+              setIsNewUser(true);
+              // ageCleared stays false → age gate shows
+            }
+          } catch (err) {
+            console.error('Auth error:', err.message);
           }
-          // Signup: age gate will show (ageCleared stays false)
-          // Welcome screen plays after auth
         }} />
       )}
 
@@ -13300,8 +13313,23 @@ NEVER answer directly. ALWAYS route. The community is the answer — you are onl
           {showClipUpload && (
             <ClipUploadModal
               onClose={() => setShowClipUpload(false)}
-              onPost={({ caption, game, mediaType, tags }) => {
+              onPost={async ({ caption, game, mediaType, tags }) => {
                 setShowClipUpload(false);
+                const postData = {
+                  author: GAMERTAG,
+                  avatar_bg: "linear-gradient(135deg,#9d6eff,#00e5ff)",
+                  type: mediaType === "clip" ? "video" : "photo",
+                  post_type: "media",
+                  title: caption || "New clip",
+                  body: "",
+                  tag: game || "Arden",
+                  tag_color: "#9d6eff",
+                  flair: "clip",
+                  likes: 0, comments: 0, shares: 0,
+                  liked: false, pinned: false,
+                };
+                const { data } = await supabase.from('posts').insert([postData]).select().single();
+                if (data) setFeedItems(prev => [data, ...prev]);
               }}
             />
           )}
@@ -13520,4 +13548,28 @@ NEVER answer directly. ALWAYS route. The community is the answer — you are onl
         </div>{/* /app */}
     </>
   );
-}
+}  // ── SUPABASE: Load feed ──────────────────────────────────────────────────
+  useEffect(() => {
+    async function loadFeed() {
+      setFeedLoading(true);
+      const { data, error } = await supabase
+        .from('posts')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(50);
+      if (data) setFeedItems(data);
+      setFeedLoading(false);
+    }
+    loadFeed();
+
+    // Realtime subscription
+    const channel = supabase
+      .channel('feed')
+      .on('postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'posts' },
+        (payload) => setFeedItems(prev => [payload.new, ...prev])
+      )
+      .subscribe();
+
+    return () => supabase.removeChannel(channel);
+  }, []);
